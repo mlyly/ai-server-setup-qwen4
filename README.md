@@ -21,6 +21,26 @@ Tailscale (HTTPS) ──► Open WebUI :3000 ──┐
 - **EPYC 7352 (24 cores, 8-channel DDR4):** CPU expert offload is usable for small
   amounts, but only with all 8 memory channels populated.
 
+## Models
+
+Source: [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF).
+Each quant is a folder of split GGUF parts; point llama.cpp at the `-00001-of-` file
+and it loads the rest. The **last part is the engram (per-layer embedding) table**,
+which every backend keeps in system RAM with `-ot per_layer_token_embd=CPU`.
+
+| Quant | Total | GPU part (approx.) | Used by |
+|---|---|---|---|
+| Q8_0 | 60 GB | ~38 GB | `split` (GPU 0+1), `triple` (each GPU, with CPU experts) |
+| UD-Q4_K_XL | 36 GB | ~25 GB | `split` fast lane (GPU 2) |
+| mmproj-BF16 | 0.9 GB | 0.9 GB | vision, optional (`MMPROJ_ARGS`) |
+
+Other quants: `./scripts/download-models.sh UD-Q5_K_M`, then point `FAST_MODEL` at it.
+Check that its GPU part plus KV cache fits in 32 GB.
+
+Optional, once the baseline works: MTP speculative decoding for faster generation,
+`LLAMA_EXTRA_ARGS=--spec-type draft-mtp --spec-draft-n-max 2` (flags from the Unsloth
+docs, not yet tested here).
+
 ## GPU profiles
 
 Set `COMPOSE_PROFILES` in `.env` to exactly one value. It picks both the backends and
@@ -28,7 +48,7 @@ the matching LiteLLM config.
 
 | Profile | GPU 0 | GPU 1 | GPU 2 | Model names |
 |---|---|---|---|---|
-| `split` | Q8_0, layer split | (same) | Q5_K_M fast lane | `qwen4-q8`, `qwen4-fast` |
+| `split` | Q8_0, layer split | (same) | UD-Q4_K_XL fast lane | `qwen4-q8`, `qwen4-fast` |
 | `triple` | Q8_0 + CPU experts | Q8_0 + CPU experts | Q8_0 + CPU experts | `qwen4` (load-balanced) |
 
 `split` is the default recommendation. Use `triple` for many concurrent users.
@@ -42,19 +62,22 @@ sudo ./scripts/host-setup.sh                      # checks + power limit
 sudo cp scripts/qwen4-gpu-tune.service /etc/systemd/system/
 sudo systemctl enable --now qwen4-gpu-tune        # persist power limit across reboots
 
-# 2. llama.cpp image (pick a release that supports Qwen4)
-LLAMA_CPP_REF=<tag> ./scripts/build-image.sh
+# 2. llama.cpp image (Qwen4 needs llama.cpp#33626+, so master by default)
+./scripts/build-image.sh                          # or LLAMA_CPP_REF=<tag> to pin
 
 # 3. Config
 cp .env.example .env
 ./scripts/gen-secrets.sh                          # paste output into .env
-$EDITOR .env                                      # model filenames, WEBUI_URL, profile
+$EDITOR .env                                      # MODELS_DIR, WEBUI_URL, profile
 
-# 4. Start everything
+# 4. Models (~97 GB: Q8_0 + UD-Q4_K_XL + vision projector)
+./scripts/download-models.sh
+
+# 5. Start everything
 docker compose up -d
 docker compose ps                                 # backends take a few minutes to load
 
-# 5. Expose on the tailnet (HTTPS via Tailscale certs)
+# 6. Expose on the tailnet (HTTPS via Tailscale certs)
 sudo ./scripts/tailscale-serve.sh
 ```
 

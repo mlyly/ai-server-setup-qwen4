@@ -3,7 +3,7 @@
 # Stack: llama.cpp backends -> LiteLLM proxy (+ PostgreSQL usage DB) -> Open WebUI
 #
 # The active GPU layout is chosen by COMPOSE_PROFILES in .env (one value only):
-#   split  — Q8 split on GPU0+1, Q5 fast lane on GPU2
+#   split  — Q8 split on GPU0+1, Q4 fast lane on GPU2
 #   triple — one Q8 copy per GPU, some experts on CPU
 # Then just: docker compose up -d
 #
@@ -11,11 +11,12 @@
 # Remote access goes through `tailscale serve` (scripts/tailscale-serve.sh).
 #
 # Build the llama.cpp image first: ./scripts/build-image.sh
+# Download the models first:      ./scripts/download-models.sh
 
 x-llama: &llama
   image: ${LLAMA_IMAGE:-llama-cpp-volta:server}
   volumes:
-    - ${MODELS_DIR:-/srv/models}:/models:ro
+    - ${MODELS_DIR:-/srv/models/Qwen4-35B-A3B-GGUF}:/models:ro
   restart: unless-stopped
   healthcheck:
     test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
@@ -27,6 +28,13 @@ x-llama: &llama
 x-gpu: &gpu
   driver: nvidia
   capabilities: [gpu]
+
+# Every backend also gets (see .env.example):
+#   -ot per_layer_token_embd=CPU  keep the engram / per-layer embedding table
+#                                 (last GGUF split part, ~12-22 GB) in system RAM
+#   --temp/--top-p/...            Qwen4 thinking-mode sampling defaults
+#   ${MMPROJ_ARGS}                optional vision projector
+#   ${LLAMA_EXTRA_ARGS}           optional, e.g. MTP speculative decoding
 
 services:
   # ==================================================================
@@ -40,14 +48,17 @@ services:
         reservations:
           devices: [{ <<: *gpu, device_ids: ["0", "1"] }]
     command: >
-      -m /models/${Q8_MODEL:-qwen4-35b-a3b-Q8_0.gguf}
+      -m /models/${Q8_MODEL:-Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf}
       --host 0.0.0.0 --port 8080
       -ngl 99 -sm layer -ts 1,1
+      -ot per_layer_token_embd=CPU
       -fa on -c ${SPLIT_CTX:-131072}
       -ctk q8_0 -ctv q8_0
       -np ${SPLIT_PARALLEL:-2}
+      --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
+      ${MMPROJ_ARGS:-} ${LLAMA_EXTRA_ARGS:-}
 
-  q5-fast:
+  fast:
     <<: *llama
     profiles: [split]
     deploy:
@@ -55,12 +66,15 @@ services:
         reservations:
           devices: [{ <<: *gpu, device_ids: ["2"] }]
     command: >
-      -m /models/${Q5_MODEL:-qwen4-35b-a3b-Q5_K_M.gguf}
+      -m /models/${FAST_MODEL:-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf}
       --host 0.0.0.0 --port 8080
       -ngl 99
+      -ot per_layer_token_embd=CPU
       -fa on -c ${FAST_CTX:-65536}
       -ctk q8_0 -ctv q8_0
       -np ${FAST_PARALLEL:-4}
+      --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
+      ${MMPROJ_ARGS:-} ${LLAMA_EXTRA_ARGS:-}
 
   # ==================================================================
   # Backends, profile: triple
@@ -76,12 +90,15 @@ services:
         reservations:
           devices: [{ <<: *gpu, device_ids: ["0"] }]
     command: >
-      -m /models/${Q8_MODEL:-qwen4-35b-a3b-Q8_0.gguf}
+      -m /models/${Q8_MODEL:-Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf}
       --host 0.0.0.0 --port 8080
-      -ngl 99 --n-cpu-moe ${TRIPLE_CPU_MOE:-8} --no-op-offload -t 8
+      -ngl 99 --n-cpu-moe ${TRIPLE_CPU_MOE:-10} --no-op-offload -t 8
+      -ot per_layer_token_embd=CPU
       -fa on -c ${TRIPLE_CTX:-65536}
       -ctk q8_0 -ctv q8_0
       -np ${TRIPLE_PARALLEL:-2}
+      --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
+      ${MMPROJ_ARGS:-} ${LLAMA_EXTRA_ARGS:-}
 
   q8-gpu1:
     <<: *q8triple
@@ -146,7 +163,7 @@ services:
       postgres: { condition: service_healthy }
       # backends of whichever profile is active; the others are skipped
       q8-split: { condition: service_healthy, required: false }
-      q5-fast: { condition: service_healthy, required: false }
+      fast: { condition: service_healthy, required: false }
       q8-gpu0: { condition: service_healthy, required: false }
       q8-gpu1: { condition: service_healthy, required: false }
       q8-gpu2: { condition: service_healthy, required: false }

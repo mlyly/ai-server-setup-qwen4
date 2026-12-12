@@ -2,11 +2,13 @@
 # Build a llama.cpp server image for Tesla V100 (Volta, sm_70).
 # CUDA 13 dropped Volta, so stay on CUDA 12.x.
 #
-# Usage: LLAMA_CPP_REF=<release-tag> ./scripts/build-image.sh
-#   LLAMA_CPP_REF must be a llama.cpp release that supports the Qwen4 architecture.
+# Usage: ./scripts/build-image.sh                 # builds current master
+#        LLAMA_CPP_REF=<tag> ./scripts/build-image.sh
+#   Qwen4 needs llama.cpp from ggml-org/llama.cpp#33626 onwards. Once a working
+#   build is found, pin its release tag for reproducible rebuilds.
 set -euo pipefail
 
-LLAMA_CPP_REF="${LLAMA_CPP_REF:?set LLAMA_CPP_REF to a llama.cpp release tag with Qwen4 support}"
+LLAMA_CPP_REF="${LLAMA_CPP_REF:-master}"
 CUDA_VERSION="${CUDA_VERSION:-12.8.1}"
 IMAGE="${LLAMA_IMAGE:-llama-cpp-volta:server}"
 
