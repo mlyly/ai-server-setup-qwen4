@@ -1,0 +1,125 @@
+# Qwen4-35B-A3B on 3x Tesla V100 32GB (PCIe Gen3 x1) + EPYC 7352
+#
+# Run ONE profile at a time (both use all GPUs and port 4000):
+#   docker compose --profile split  up -d   # Q8 split on GPU0+1, Q5 fast lane on GPU2
+#   docker compose --profile triple up -d   # one Q8 copy per GPU, some experts on CPU
+#
+# Build the image first: ./scripts/build-image.sh
+# Settings (model paths, context sizes, offload) live in .env (see .env.example).
+
+x-llama: &llama
+  image: ${LLAMA_IMAGE:-llama-cpp-volta:server}
+  volumes:
+    - ${MODELS_DIR:-/srv/models}:/models:ro
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+    interval: 30s
+    timeout: 5s
+    retries: 3
+    start_period: 300s # loading weights over x1 links (~1 GB/s) is slow
+
+x-gpu: &gpu
+  driver: nvidia
+  capabilities: [gpu]
+
+x-litellm: &litellm
+  image: ghcr.io/berriai/litellm:main-stable
+  restart: unless-stopped
+  ports:
+    - "${LITELLM_PORT:-4000}:4000"
+  # To require an API key, uncomment and set LITELLM_MASTER_KEY in .env:
+  # environment:
+  #   LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
+
+services:
+  # ------------------------------------------------------------------
+  # profile: split  — best quality single endpoint + fast lane
+  # ------------------------------------------------------------------
+  q8-split:
+    <<: *llama
+    profiles: [split]
+    deploy:
+      resources:
+        reservations:
+          devices: [{ <<: *gpu, device_ids: ["0", "1"] }]
+    command: >
+      -m /models/${Q8_MODEL:-qwen4-35b-a3b-Q8_0.gguf}
+      --host 0.0.0.0 --port 8080
+      -ngl 99 -sm layer -ts 1,1
+      -fa on -c ${SPLIT_CTX:-131072}
+      -ctk q8_0 -ctv q8_0
+      -np ${SPLIT_PARALLEL:-2}
+
+  q5-fast:
+    <<: *llama
+    profiles: [split]
+    deploy:
+      resources:
+        reservations:
+          devices: [{ <<: *gpu, device_ids: ["2"] }]
+    command: >
+      -m /models/${Q5_MODEL:-qwen4-35b-a3b-Q5_K_M.gguf}
+      --host 0.0.0.0 --port 8080
+      -ngl 99
+      -fa on -c ${FAST_CTX:-65536}
+      -ctk q8_0 -ctv q8_0
+      -np ${FAST_PARALLEL:-4}
+
+  litellm-split:
+    <<: *litellm
+    profiles: [split]
+    volumes:
+      - ./litellm/litellm-split.yaml:/app/config.yaml:ro
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    depends_on:
+      q8-split: { condition: service_healthy }
+      q5-fast: { condition: service_healthy }
+
+  # ------------------------------------------------------------------
+  # profile: triple — one Q8 copy per GPU, load-balanced
+  # Requires all 8 memory channels populated for good CPU-expert speed.
+  # cpuset assumes cores 0-23 are physical (check with `lscpu -e`).
+  # ------------------------------------------------------------------
+  q8-gpu0: &q8triple
+    <<: *llama
+    profiles: [triple]
+    cpuset: "0-7"
+    deploy:
+      resources:
+        reservations:
+          devices: [{ <<: *gpu, device_ids: ["0"] }]
+    command: >
+      -m /models/${Q8_MODEL:-qwen4-35b-a3b-Q8_0.gguf}
+      --host 0.0.0.0 --port 8080
+      -ngl 99 --n-cpu-moe ${TRIPLE_CPU_MOE:-8} --no-op-offload -t 8
+      -fa on -c ${TRIPLE_CTX:-65536}
+      -ctk q8_0 -ctv q8_0
+      -np ${TRIPLE_PARALLEL:-2}
+
+  q8-gpu1:
+    <<: *q8triple
+    cpuset: "8-15"
+    deploy:
+      resources:
+        reservations:
+          devices: [{ <<: *gpu, device_ids: ["1"] }]
+
+  q8-gpu2:
+    <<: *q8triple
+    cpuset: "16-23"
+    deploy:
+      resources:
+        reservations:
+          devices: [{ <<: *gpu, device_ids: ["2"] }]
+
+  litellm-triple:
+    <<: *litellm
+    profiles: [triple]
+    volumes:
+      - ./litellm/litellm-triple.yaml:/app/config.yaml:ro
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    depends_on:
+      q8-gpu0: { condition: service_healthy }
+      q8-gpu1: { condition: service_healthy }
+      q8-gpu2: { condition: service_healthy }

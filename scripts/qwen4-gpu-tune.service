@@ -1,0 +1,16 @@
+# Applies GPU persistence mode and power limit at boot.
+# Install: sudo cp scripts/qwen4-gpu-tune.service /etc/systemd/system/
+#          sudo systemctl enable --now qwen4-gpu-tune
+[Unit]
+Description=V100 persistence mode and power limit for Qwen4 serving
+After=nvidia-persistenced.service
+Before=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/nvidia-smi -pm 1
+ExecStart=/usr/bin/nvidia-smi -pl 200
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,23 @@
+# Profile "triple": three identical Q8 backends behind one model name.
+model_list:
+  - model_name: qwen4
+    litellm_params:
+      model: openai/qwen4
+      api_base: http://q8-gpu0:8080/v1
+      api_key: none
+  - model_name: qwen4
+    litellm_params:
+      model: openai/qwen4
+      api_base: http://q8-gpu1:8080/v1
+      api_key: none
+  - model_name: qwen4
+    litellm_params:
+      model: openai/qwen4
+      api_base: http://q8-gpu2:8080/v1
+      api_key: none
+
+router_settings:
+  routing_strategy: least-busy
+
+litellm_settings:
+  request_timeout: 600
