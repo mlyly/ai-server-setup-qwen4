@@ -1,7 +1,15 @@
 # Qwen4-35B-A3B on 3× Tesla V100 32GB
 
-Docker Compose setup for serving Qwen4-35B-A3B (MoE) with llama.cpp on a
-Gigabyte G431-MM1: 3× V100 32GB on PCIe Gen3 **x1** links, AMD EPYC 7352, 128 GB RAM.
+Docker Compose stack for serving Qwen4-35B-A3B (MoE) on a Gigabyte G431-MM1:
+3× V100 32GB on PCIe Gen3 **x1** links, AMD EPYC 7352, 128 GB RAM.
+
+```
+Tailscale (HTTPS) ──► Open WebUI :3000 ──┐
+                 └──► LiteLLM :4000 ◄────┘──► PostgreSQL (keys, usage, spend logs)
+                           │
+                           ▼
+             llama.cpp backends (profile split | triple)
+```
 
 ## Design constraints
 
@@ -13,38 +21,102 @@ Gigabyte G431-MM1: 3× V100 32GB on PCIe Gen3 **x1** links, AMD EPYC 7352, 128 G
 - **EPYC 7352 (24 cores, 8-channel DDR4):** CPU expert offload is usable for small
   amounts, but only with all 8 memory channels populated.
 
-## Profiles (run one at a time)
+## GPU profiles
 
-| Profile | GPU 0 | GPU 1 | GPU 2 | Endpoint models |
+Set `COMPOSE_PROFILES` in `.env` to exactly one value. It picks both the backends and
+the matching LiteLLM config.
+
+| Profile | GPU 0 | GPU 1 | GPU 2 | Model names |
 |---|---|---|---|---|
 | `split` | Q8_0, layer split | (same) | Q5_K_M fast lane | `qwen4-q8`, `qwen4-fast` |
 | `triple` | Q8_0 + CPU experts | Q8_0 + CPU experts | Q8_0 + CPU experts | `qwen4` (load-balanced) |
 
 `split` is the default recommendation. Use `triple` for many concurrent users.
 
-## Setup
+## Setup (on the server)
 
 ```bash
-# 1. Host: driver 580 branch, nvidia-container-toolkit, then
+# 1. Host: driver 580 branch, nvidia-container-toolkit, Tailscale; then
 sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker
 sudo ./scripts/host-setup.sh                      # checks + power limit
 sudo cp scripts/qwen4-gpu-tune.service /etc/systemd/system/
 sudo systemctl enable --now qwen4-gpu-tune        # persist power limit across reboots
 
-# 2. Image (pick a llama.cpp release that supports Qwen4)
+# 2. llama.cpp image (pick a release that supports Qwen4)
 LLAMA_CPP_REF=<tag> ./scripts/build-image.sh
 
-# 3. Config: put GGUFs in MODELS_DIR, set filenames
-cp .env.example .env && $EDITOR .env
+# 3. Config
+cp .env.example .env
+./scripts/gen-secrets.sh                          # paste output into .env
+$EDITOR .env                                      # model filenames, WEBUI_URL, profile
 
-# 4. Run
-docker compose --profile split up -d              # or: --profile triple
-docker compose logs -f
-curl localhost:4000/v1/models
+# 4. Start everything
+docker compose up -d
+docker compose ps                                 # backends take a few minutes to load
+
+# 5. Expose on the tailnet (HTTPS via Tailscale certs)
+sudo ./scripts/tailscale-serve.sh
 ```
 
-To switch profiles, bring the current one down first:
-`docker compose --profile split down`.
+Then:
+
+1. Open `https://<host>.<tailnet>.ts.net/` and **sign up immediately**: the first
+   account becomes the Open WebUI admin. Then set `OPENWEBUI_ENABLE_SIGNUP=false` in
+   `.env` and run `docker compose up -d` (or invite users from the admin panel).
+2. Give Open WebUI its own LiteLLM key so its usage is tracked separately:
+   ```bash
+   ./scripts/create-litellm-key.sh open-webui     # put output in OPENWEBUI_LITELLM_KEY
+   docker compose up -d open-webui
+   ```
+   Note: Open WebUI stores connection settings in its DB after first start. If the key
+   doesn't change, update it in Admin Settings → Connections.
+3. Create one key per other client the same way (`create-litellm-key.sh laptop`) and
+   use the master key only for administration.
+
+## Endpoints (tailnet only)
+
+| URL | What |
+|---|---|
+| `https://<host>.<tailnet>.ts.net/` | Open WebUI |
+| `https://<host>.<tailnet>.ts.net:8443/v1` | OpenAI-compatible API (LiteLLM), use a virtual key |
+| `https://<host>.<tailnet>.ts.net:8443/ui` | LiteLLM admin UI: keys, usage, spend logs |
+
+Nothing listens on the LAN: Docker publishes ports only on `127.0.0.1`, and
+`tailscale serve` forwards tailnet traffic to them. Postgres and the llama.cpp
+backends are reachable only inside the Compose network.
+
+Example client call:
+```bash
+curl https://<host>.<tailnet>.ts.net:8443/v1/chat/completions \
+  -H "Authorization: Bearer sk-<virtual-key>" -H "Content-Type: application/json" \
+  -d '{"model": "qwen4-q8", "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+## Usage analytics
+
+LiteLLM writes every request (key, model, prompt/completion tokens, latency) to
+PostgreSQL. View it in the LiteLLM admin UI, or query directly:
+
+```bash
+docker compose exec postgres psql -U litellm -d litellm -c '
+  SELECT date_trunc($$day$$, "startTime") AS day, model, api_key,
+         count(*) AS requests, sum(prompt_tokens) AS prompt, sum(completion_tokens) AS completion
+  FROM "LiteLLM_SpendLogs" GROUP BY 1,2,3 ORDER BY 1 DESC;'
+```
+
+Per-user attribution: Open WebUI forwards `X-OpenWebUI-User-Email`, and LiteLLM records
+it as the end user (`user_header_name` in the LiteLLM configs). Costs are set to 0 since
+the models are local; token counts are what matter.
+
+Backup: `docker compose exec postgres pg_dump -U litellm litellm > litellm-$(date +%F).sql`
+
+## Switching profiles
+
+```bash
+docker compose down                               # volumes (DB, Open WebUI data) are kept
+$EDITOR .env                                      # COMPOSE_PROFILES=triple
+docker compose up -d
+```
 
 ## Tuning
 
@@ -57,14 +129,7 @@ To switch profiles, bring the current one down first:
   `docker run --rm --gpus '"device=2"' -v /srv/models:/models --entrypoint /app/llama-bench llama-cpp-volta:server -m /models/<file>.gguf -fa 1`
   (the `server` image may not include `llama-bench`; build with `--target full` if so).
 
-## Security
-
-Only LiteLLM publishes a port (4000). The llama.cpp backends are reachable only inside
-the Compose network. If port 4000 is reachable beyond this machine, set
-`LITELLM_MASTER_KEY` in `.env` and uncomment the `environment` block in
-`docker-compose.yml`.
-
 ## Status
 
-Not yet tested on the target hardware. Model filenames, context sizes and offload counts
-are starting points.
+Compose config validated for both profiles. Not yet run on the target hardware. Model
+filenames, context sizes and offload counts are starting points.

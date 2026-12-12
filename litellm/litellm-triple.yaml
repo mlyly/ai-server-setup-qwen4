@@ -5,19 +5,34 @@ model_list:
       model: openai/qwen4
       api_base: http://q8-gpu0:8080/v1
       api_key: none
+    model_info:
+      input_cost_per_token: 0
+      output_cost_per_token: 0
   - model_name: qwen4
     litellm_params:
       model: openai/qwen4
       api_base: http://q8-gpu1:8080/v1
       api_key: none
+    model_info:
+      input_cost_per_token: 0
+      output_cost_per_token: 0
   - model_name: qwen4
     litellm_params:
       model: openai/qwen4
       api_base: http://q8-gpu2:8080/v1
       api_key: none
+    model_info:
+      input_cost_per_token: 0
+      output_cost_per_token: 0
 
 router_settings:
   routing_strategy: least-busy
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+  # Attribute usage to the Open WebUI user (header sent by Open WebUI)
+  user_header_name: X-OpenWebUI-User-Email
 
 litellm_settings:
   request_timeout: 600

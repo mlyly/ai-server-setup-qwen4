@@ -1,11 +1,16 @@
 # Qwen4-35B-A3B on 3x Tesla V100 32GB (PCIe Gen3 x1) + EPYC 7352
 #
-# Run ONE profile at a time (both use all GPUs and port 4000):
-#   docker compose --profile split  up -d   # Q8 split on GPU0+1, Q5 fast lane on GPU2
-#   docker compose --profile triple up -d   # one Q8 copy per GPU, some experts on CPU
+# Stack: llama.cpp backends -> LiteLLM proxy (+ PostgreSQL usage DB) -> Open WebUI
 #
-# Build the image first: ./scripts/build-image.sh
-# Settings (model paths, context sizes, offload) live in .env (see .env.example).
+# The active GPU layout is chosen by COMPOSE_PROFILES in .env (one value only):
+#   split  — Q8 split on GPU0+1, Q5 fast lane on GPU2
+#   triple — one Q8 copy per GPU, some experts on CPU
+# Then just: docker compose up -d
+#
+# Only LiteLLM (4000) and Open WebUI (3000) are published, on 127.0.0.1.
+# Remote access goes through `tailscale serve` (scripts/tailscale-serve.sh).
+#
+# Build the llama.cpp image first: ./scripts/build-image.sh
 
 x-llama: &llama
   image: ${LLAMA_IMAGE:-llama-cpp-volta:server}
@@ -23,19 +28,10 @@ x-gpu: &gpu
   driver: nvidia
   capabilities: [gpu]
 
-x-litellm: &litellm
-  image: ghcr.io/berriai/litellm:main-stable
-  restart: unless-stopped
-  ports:
-    - "${LITELLM_PORT:-4000}:4000"
-  # To require an API key, uncomment and set LITELLM_MASTER_KEY in .env:
-  # environment:
-  #   LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
-
 services:
-  # ------------------------------------------------------------------
-  # profile: split  — best quality single endpoint + fast lane
-  # ------------------------------------------------------------------
+  # ==================================================================
+  # Backends, profile: split
+  # ==================================================================
   q8-split:
     <<: *llama
     profiles: [split]
@@ -66,21 +62,11 @@ services:
       -ctk q8_0 -ctv q8_0
       -np ${FAST_PARALLEL:-4}
 
-  litellm-split:
-    <<: *litellm
-    profiles: [split]
-    volumes:
-      - ./litellm/litellm-split.yaml:/app/config.yaml:ro
-    command: ["--config", "/app/config.yaml", "--port", "4000"]
-    depends_on:
-      q8-split: { condition: service_healthy }
-      q5-fast: { condition: service_healthy }
-
-  # ------------------------------------------------------------------
-  # profile: triple — one Q8 copy per GPU, load-balanced
+  # ==================================================================
+  # Backends, profile: triple
   # Requires all 8 memory channels populated for good CPU-expert speed.
   # cpuset assumes cores 0-23 are physical (check with `lscpu -e`).
-  # ------------------------------------------------------------------
+  # ==================================================================
   q8-gpu0: &q8triple
     <<: *llama
     profiles: [triple]
@@ -113,13 +99,79 @@ services:
         reservations:
           devices: [{ <<: *gpu, device_ids: ["2"] }]
 
-  litellm-triple:
-    <<: *litellm
-    profiles: [triple]
+  # ==================================================================
+  # Shared services (start with every profile)
+  # ==================================================================
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: litellm
+      POSTGRES_DB: litellm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
-      - ./litellm/litellm-triple.yaml:/app/config.yaml:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U litellm -d litellm"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # not published: reachable only inside the Compose network
+
+  litellm:
+    image: ghcr.io/berriai/litellm:main-stable
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${LITELLM_PORT:-4000}:4000"
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY (must start with sk-) in .env}
+      LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?set LITELLM_SALT_KEY in .env (never change it after first start)}
+      DATABASE_URL: postgresql://litellm:${POSTGRES_PASSWORD}@postgres:5432/litellm
+      UI_USERNAME: ${LITELLM_UI_USERNAME:-admin}
+      UI_PASSWORD: ${LITELLM_UI_PASSWORD:?set LITELLM_UI_PASSWORD in .env}
+    volumes:
+      - ./litellm/litellm-${COMPOSE_PROFILES:-split}.yaml:/app/config.yaml:ro
     command: ["--config", "/app/config.yaml", "--port", "4000"]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:4000/health/liveliness')"
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s # runs DB migrations on first start
     depends_on:
-      q8-gpu0: { condition: service_healthy }
-      q8-gpu1: { condition: service_healthy }
-      q8-gpu2: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      # backends of whichever profile is active; the others are skipped
+      q8-split: { condition: service_healthy, required: false }
+      q5-fast: { condition: service_healthy, required: false }
+      q8-gpu0: { condition: service_healthy, required: false }
+      q8-gpu1: { condition: service_healthy, required: false }
+      q8-gpu2: { condition: service_healthy, required: false }
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${OPENWEBUI_PORT:-3000}:8080"
+    environment:
+      WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY:?set WEBUI_SECRET_KEY in .env}
+      WEBUI_URL: ${WEBUI_URL:-}
+      ENABLE_SIGNUP: ${OPENWEBUI_ENABLE_SIGNUP:-true}
+      ENABLE_OLLAMA_API: "false"
+      ENABLE_OPENAI_API: "true"
+      OPENAI_API_BASE_URL: http://litellm:4000/v1
+      # A LiteLLM virtual key (scripts/create-litellm-key.sh); falls back to the master key
+      OPENAI_API_KEY: ${OPENWEBUI_LITELLM_KEY:-${LITELLM_MASTER_KEY}}
+      # Sends X-OpenWebUI-User-* headers so LiteLLM can attribute usage per user
+      ENABLE_FORWARD_USER_INFO_HEADERS: "true"
+    volumes:
+      - openwebui:/app/backend/data
+    depends_on:
+      litellm: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  openwebui:
