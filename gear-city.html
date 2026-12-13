@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gear City</title>
+    <style>
+        html,body{margin:0;padding:0;overflow:hidden;background:#000;font-family:'Segoe UI',system-ui,sans-serif}
+        #hud{position:fixed;top:14px;left:14px;color:#dfe8f2;background:rgba(8,12,20,.55);
+            border:1px solid rgba(120,160,200,.25);border-radius:10px;padding:12px 16px;z-index:5;
+            backdrop-filter:blur(6px);user-select:none}
+        #hud h1{margin:0 0 2px;font-size:16px;letter-spacing:3px;color:#ffd98a}
+        #clock{font-size:26px;font-weight:600;font-variant-numeric:tabular-nums}
+        #phase{font-size:11px;opacity:.75;margin-bottom:8px}
+        #hud button{background:rgba(255,217,138,.12);color:#ffd98a;border:1px solid rgba(255,217,138,.4);
+            border-radius:6px;padding:3px 10px;margin-right:5px;cursor:pointer;font-size:12px}
+        #hud button.on{background:rgba(255,217,138,.35);color:#fff}
+        #hint{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);color:rgba(220,230,240,.55);
+            font-size:12px;z-index:5;letter-spacing:1px}
+    </style>
+</head>
+<body>
+<div id="hud">
+    <h1>⚙ GEAR CITY</h1>
+    <div id="clock">06:00</div>
+    <div id="phase">Dawn</div>
+    <button id="bPause">⏸ Pause</button>
+    <button id="b1" class="on">1×</button>
+    <button id="b4">4×</button>
+    <button id="b12">12×</button>
+</div>
+<div id="hint">drag to orbit · scroll to zoom · right-drag to pan</div>
+
+<script type="importmap">
+    {"imports":{
+      "three":"https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"
+    }}
+</script>
+<script type="module">
+    import * as THREE from 'three';
+    import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+    import {Sky} from 'three/addons/objects/Sky.js';
+    import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+    import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
+    import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
+    import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
+    import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
+
+    /* ---------------- renderer / scene ---------------- */
+    const renderer = new THREE.WebGLRenderer({antialias:true});
+    renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+    renderer.setSize(innerWidth,innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 0.75;
+    document.body.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    const dayFog = new THREE.Color(0x9db4c8), nightFog = new THREE.Color(0x070b16);
+    scene.fog = new THREE.Fog(0x9db4c8, 260, 950);
+
+    const camera = new THREE.PerspectiveCamera(55, innerWidth/innerHeight, 0.5, 3000);
+    camera.position.set(170, 120, 210);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true; controls.dampingFactor = 0.06;
+    controls.maxPolarAngle = Math.PI*0.49; controls.minDistance = 40; controls.maxDistance = 700;
+    controls.target.set(0, 15, 0);
+
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+    /* ---------------- sky, sun, moon, stars ---------------- */
+    const sky = new Sky(); sky.scale.setScalar(2000); scene.add(sky);
+    const skyU = sky.material.uniforms;
+    skyU.turbidity.value = 6; skyU.rayleigh.value = 1.6; skyU.mieCoefficient.value = 0.005;
+
+    const sunLight = new THREE.DirectionalLight(0xfff2dd, 2.5);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.set(2048,2048);
+    const sc = sunLight.shadow.camera;
+    sc.left=-220; sc.right=220; sc.top=220; sc.bottom=-220; sc.far=900;
+    sunLight.shadow.bias = -0.0006;
+    scene.add(sunLight, sunLight.target);
+
+    const moonLight = new THREE.DirectionalLight(0x8fa8ff, 0.0);
+    scene.add(moonLight);
+    const hemi = new THREE.HemisphereLight(0xbfd4e8, 0x2a2620, 0.5);
+    scene.add(hemi);
+
+    const starGeo = new THREE.BufferGeometry();
+    {
+        const pts=[];
+        for(let i=0;i<1600;i++){
+            const v=new THREE.Vector3().randomDirection();
+            if(v.y<0.05) v.y = Math.abs(v.y)+0.05;
+            v.multiplyScalar(1500); pts.push(v.x,v.y,v.z);
+        }
+        starGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts,3));
+    }
+    const starMat = new THREE.PointsMaterial({color:0xcfe0ff,size:2.2,sizeAttenuation:false,transparent:true,opacity:0});
+    scene.add(new THREE.Points(starGeo, starMat));
+
+    /* ---------------- materials ---------------- */
+    const M = {
+        brass : new THREE.MeshStandardMaterial({color:0xb08d4a, metalness:0.95, roughness:0.32}),
+        brassD: new THREE.MeshStandardMaterial({color:0x7a6236, metalness:0.9,  roughness:0.45}),
+        steel : new THREE.MeshStandardMaterial({color:0x9aa2ab, metalness:0.95, roughness:0.28}),
+        copper: new THREE.MeshStandardMaterial({color:0xa05a3c, metalness:0.95, roughness:0.35}),
+        iron  : new THREE.MeshStandardMaterial({color:0x4a4f56, metalness:0.85, roughness:0.5}),
+        dark  : new THREE.MeshStandardMaterial({color:0x22262c, metalness:0.4,  roughness:0.8}),
+        road  : new THREE.MeshStandardMaterial({color:0x1c1e22, metalness:0.1,  roughness:0.95}),
+        paint : new THREE.MeshStandardMaterial({color:0xd8c86a, metalness:0.2,  roughness:0.7, emissive:0x554a10, emissiveIntensity:0.15}),
+    };
+
+    /* ---------------- gear factory ---------------- */
+    function gearShape(teeth, radius, depth){
+        const s = new THREE.Shape(), step = Math.PI*2/teeth, ir = radius-depth, or_ = radius;
+        for(let i=0;i<teeth;i++){
+            const a=i*step;
+            const P=(f,r)=>{const t=a+f*step; const x=Math.cos(t)*r, y=Math.sin(t)*r; (i===0&&f===0)?s.moveTo(x,y):s.lineTo(x,y);};
+            P(0.00,ir); P(0.22,ir); P(0.32,or_); P(0.58,or_); P(0.68,ir);
+        }
+        s.closePath();
+        return s;
+    }
+    function makeGear(teeth, radius, thickness, mat, holeRatio=0.15){
+        const depth = radius*0.09;
+        const shape = gearShape(teeth, radius, depth);
+        const hole = new THREE.Path();
+        hole.absarc(0,0, Math.max(radius*holeRatio, radius*0.04), 0, Math.PI*2, true);
+        shape.holes.push(hole);
+        const geo = new THREE.ExtrudeGeometry(shape,{
+            depth:thickness, bevelEnabled: teeth<=60, bevelThickness:thickness*0.08,
+            bevelSize:radius*0.008, bevelSegments:1, curveSegments:8
+        });
+        geo.translate(0,0,-thickness/2);
+        const g = new THREE.Group();
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.castShadow = mesh.receiveShadow = true;
+        g.add(mesh);
+        // hub + spokes for big gears
+        if(radius>18){
+            const hub = new THREE.Mesh(new THREE.CylinderGeometry(radius*0.16, radius*0.16, thickness*1.8, 20), M.iron);
+            hub.castShadow = true; g.add(hub);
+            const nSpokes = 6;
+            for(let i=0;i<nSpokes;i++){
+                const sp = new THREE.Mesh(new THREE.BoxGeometry(radius*0.1, thickness*0.6, radius*0.72), mat);
+                sp.rotation.y = i/nSpokes*Math.PI*2;
+                sp.position.set(Math.sin(sp.rotation.y)*radius*0.48, 0, Math.cos(sp.rotation.y)*radius*0.48);
+                sp.rotation.x = Math.PI/2; sp.castShadow = true;
+                g.add(sp);
+            }
+        }
+        return g;
+    }
+    // flat gear = group rotated so spin axis is Y
+    function flatGear(teeth, radius, thickness, mat, y, holeRatio){
+        const g = makeGear(teeth, radius, thickness, mat, holeRatio);
+        g.rotation.x = -Math.PI/2;
+        g.position.y = y;
+        const wrap = new THREE.Group(); wrap.add(g);
+        return wrap; // rotate wrap.rotation.y to spin
+    }
+
+    /* ---------------- ground ---------------- */
+    const ground = new THREE.Mesh(new THREE.CylinderGeometry(420,420,2,64), M.dark);
+    ground.position.y = -8; ground.receiveShadow = true; scene.add(ground);
+
+    // huge static base gear the whole city sits on
+    const baseGear = flatGear(150, 165, 7, M.brassD, -3.5, 0.06);
+    scene.add(baseGear);
+
+    // decorative half-buried vertical gears at the rim
+    for(let i=0;i<5;i++){
+        const a = i/5*Math.PI*2 + 0.5;
+        const gv = makeGear(36, 26, 4, M.copper);
+        gv.position.set(Math.cos(a)*195, 8, Math.sin(a)*195);
+        gv.rotation.y = a + Math.PI/2;
+        scene.add(gv);
+        gv.userData.spin = 0.25*(i%2?1:-1);
+        verticalDecor.push?.(gv);
+    }
+    const decorGears=[];
+    scene.traverse(o=>{}); // noop
+    // (collect decor gears properly)
+    scene.children.forEach(o=>{ if(o.isGroup && o.children[0]?.geometry?.type==='ExtrudeGeometry' && Math.abs(o.position.x)>150) decorGears.push(o); });
+
+    /* ---------------- rotating district platform (tier 0) ---------------- */
+    const W0 = 0.05;                       // base platform angular speed
+    const platform0 = new THREE.Group();   // spins as one → lateral motion
+    scene.add(platform0);
+    platform0.add(flatGear(84, 70, 4, M.brass, 2, 0.12));
+
+    // planet gears meshing with platform0 and base ring
+    const planets=[];
+    for(let i=0;i<4;i++){
+        const a = i*Math.PI/2 + Math.PI/4;
+        const pg = flatGear(26, 22, 5, M.copper, 2);
+        pg.position.set(Math.cos(a)*92, 2, Math.sin(a)*92);
+        scene.add(pg); planets.push(pg);
+    }
+
+    /* ---------------- upper platform (tier 1) ---------------- */
+    const W1 = -0.085;
+    const platform1 = new THREE.Group();
+    platform1.position.y = 9;
+    scene.add(platform1);
+    platform1.add(flatGear(44, 36, 3, M.steel, 0, 0.15));
+
+    /* ---------------- central tower + vertical gears + elevator ---------------- */
+    const tower = new THREE.Group(); scene.add(tower);
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(5,7,46,16), M.iron);
+    shaft.position.y = 23; shaft.castShadow = true; tower.add(shaft);
+
+    // big vertical drive gears (spin around horizontal axis)
+    const vGears=[];
+    [[14, M.brass, 1],[ -14, M.copper,-1]].forEach(([x,mat,dir])=>{
+        const vg = makeGear(30, 13, 3, mat);
+        vg.position.set(x, 30, 0);
+        vg.rotation.y = Math.PI/2;
+        tower.add(vg); vGears.push({g:vg, w:0.9*dir});
+    });
+    // top deck + cap gear
+    const deck = new THREE.Mesh(new THREE.CylinderGeometry(12,12,2,24), M.brass);
+    deck.position.y = 46; deck.castShadow = true; tower.add(deck);
+    const capGear = flatGear(28, 11, 2, M.brass, 47.5);
+    tower.add(capGear);
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.4,0.8,14,8), M.steel);
+    mast.position.y = 54; tower.add(mast);
+    const beaconMat = new THREE.MeshStandardMaterial({color:0x330000, emissive:0xff2222, emissiveIntensity:2});
+    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.9,10,10), beaconMat);
+    beacon.position.y = 61; tower.add(beacon);
+
+    // elevator: cabin sliding up/down the tower (vertical motion), pulley synced
+    const railGeo = new THREE.BoxGeometry(0.6, 42, 0.6);
+    [[-6.5,0],[6.5,0]].forEach(([x])=>{ const r=new THREE.Mesh(railGeo, M.steel); r.position.set(x,23,0); tower.add(r); });
+    const cabin = new THREE.Group();
+    const cabBody = new THREE.Mesh(new THREE.BoxGeometry(7,3.4,7), new THREE.MeshStandardMaterial({color:0x6a4a2a,metalness:0.6,roughness:0.5}));
+    cabBody.castShadow = true;
+    const cabLight = new THREE.Mesh(new THREE.SphereGeometry(0.5,8,8),
+        new THREE.MeshStandardMaterial({emissive:0xffd9a0, emissiveIntensity:1.5, color:0x222222}));
+    cabLight.position.y = 2.2;
+    cabin.add(cabBody, cabLight); tower.add(cabin);
+    const pulley = flatGear(16, 5, 1.2, M.steel, 44.5); tower.add(pulley);
+
+    /* ---------------- window texture + buildings/shops ---------------- */
+    function windowTexture(hue){
+        const c=document.createElement('canvas'); c.width=128; c.height=256;
+        const x=c.getContext('2d');
+        x.fillStyle='#0e1014'; x.fillRect(0,0,128,256);
+        for(let iy=0; iy<12; iy++) for(let ix=0; ix<6; ix++){
+            const lit = Math.random()<0.55;
+            x.fillStyle = lit ? `hsl(${hue+Math.random()*30},80%,${55+Math.random()*25}%)` : '#181c24';
+            x.fillRect(8+ix*20, 8+iy*20, 13, 12);
+        }
+        const t=new THREE.CanvasTexture(c);
+        t.colorSpace = THREE.SRGBColorSpace;
+        return t;
+    }
+    const nightWindows=[]; // {mat, base}
+    function building(w,h,d,hue=45){
+        const tex = windowTexture(hue);
+        const mat = new THREE.MeshStandardMaterial({
+            color:0x3a4048, roughness:0.6, metalness:0.3,
+            emissive:0xffffff, emissiveMap:tex, emissiveIntensity:0, map:tex
+        });
+        const b = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mat);
+        b.castShadow = b.receiveShadow = true;
+        const base = 0.7 + Math.random()*0.9;
+        nightWindows.push({mat, base});
+        return b;
+    }
+    function neonSign(text, color, w=12){
+        const c=document.createElement('canvas'); c.width=512; c.height=96;
+        const x=c.getContext('2d');
+        x.clearRect(0,0,512,96);
+        x.font='bold 52px "Segoe UI",sans-serif'; x.textAlign='center'; x.textBaseline='middle';
+        x.shadowColor=color; x.shadowBlur=22; x.fillStyle=color;
+        x.fillText(text,256,50); x.fillText(text,256,50);
+        const t=new THREE.CanvasTexture(c); t.colorSpace=THREE.SRGBColorSpace;
+        const m=new THREE.MeshBasicMaterial({map:t, transparent:true, side:THREE.DoubleSide});
+        const p=new THREE.Mesh(new THREE.PlaneGeometry(w,w*96/512), m);
+        return p;
+    }
+
+    // shops on tier-0 platform (they rotate with it)
+    const shopNames=[
+        ['COG & KETTLE','#ffb347'],['OIL & GROUNDS','#7fffd4'],['BRASS BOUTIQUE','#ff6ec7'],
+        ['THE MAIN SPRING','#87cefa'],['TINY PISTON DINER','#adff2f'],['GEARWORKS TOYS','#ff5555'],
+        ['CLOCKWORK BOOKS','#da70d6'],['ESPRESSO ESCAPEMENT','#ffd700']];
+    shopNames.forEach(([name,color],i)=>{
+        const a = i/shopNames.length*Math.PI*2 + 0.3;
+        const r = 55;
+        const g = new THREE.Group();
+        g.position.set(Math.cos(a)*r, 4, Math.sin(a)*r);
+        g.rotation.y = -a + Math.PI/2;
+        const h = 6+Math.random()*5;
+        const b = building(10,h,8, 30+Math.random()*200);
+        b.position.y = h/2; g.add(b);
+        const roof = new THREE.Mesh(new THREE.CylinderGeometry(3.2,3.2,8.4,12,1,false,0,Math.PI), M.copper);
+        roof.rotation.z = Math.PI/2; roof.position.y = h; roof.castShadow = true; g.add(roof);
+        const sign = neonSign(name,color,10);
+        sign.position.set(0, h*0.75, 4.2); g.add(sign);
+        platform0.add(g);
+    });
+
+    // mid-rise district on tier-1 platform
+    for(let i=0;i<6;i++){
+        const a = i/6*Math.PI*2;
+        const h = 10+Math.random()*14;
+        const b = building(7,h,7, 190+Math.random()*40);
+        b.position.set(Math.cos(a)*24, h/2+1.5, Math.sin(a)*24);
+        b.rotation.y = -a;
+        platform1.add(b);
+    }
+
+    // the nightclub — pulsing neon + rotating beam
+    const clubG = new THREE.Group();
+    clubG.position.set(Math.cos(0.6)*12, 1.5, Math.sin(0.6)*12);
+    const clubMat = new THREE.MeshStandardMaterial({color:0x1a1030, emissive:0xcc22ff, emissiveIntensity:0.2, roughness:0.4, metalness:0.5});
+    const club = new THREE.Mesh(new THREE.CylinderGeometry(7,8,9,18), clubMat);
+    club.position.y = 4.5; club.castShadow = true; clubG.add(club);
+    const clubSign = neonSign('★ THE ESCAPEMENT ★','#ff44ff',13);
+    clubSign.position.set(0,11,8.3); clubG.add(clubSign);
+    const beamMat = new THREE.MeshBasicMaterial({color:0xff44ff, transparent:true, opacity:0, blending:THREE.AdditiveBlending, depthWrite:false});
+    const beam = new THREE.Mesh(new THREE.ConeGeometry(5,46,16,1,true), beamMat);
+    beam.position.y = 32; clubG.add(beam);
+    platform1.add(clubG);
+
+    /* ---------------- street lamps ---------------- */
+    const bulbMat = new THREE.MeshStandardMaterial({color:0x333333, emissive:0xffc46a, emissiveIntensity:0});
+    const lampLights=[];
+    function streetLamp(parent,x,z){
+        const g=new THREE.Group(); g.position.set(x,0,z);
+        const pole=new THREE.Mesh(new THREE.CylinderGeometry(0.18,0.25,7,8), M.iron);
+        pole.position.y=3.5; pole.castShadow=true; g.add(pole);
+        const bulb=new THREE.Mesh(new THREE.SphereGeometry(0.55,10,10), bulbMat);
+        bulb.position.y=7.2; g.add(bulb);
+        parent.add(g);
+    }
+    [0,Math.PI/2,Math.PI,Math.PI*1.5].forEach(a=>streetLamp(platform0, Math.cos(a)*46, Math.sin(a)*46));
+    [45,135,225,315].forEach(d=>{const a=d*Math.PI/180; streetLamp(scene, Math.cos(a)*100, Math.sin(a)*100);});
+    // a few real point lights for night pools of glow
+    for(let i=0;i<3;i++){
+        const a=i/3*Math.PI*2+0.5;
+        const pl=new THREE.PointLight(0xffb060, 0, 70, 1.8);
+        pl.position.set(Math.cos(a)*50, 10, Math.sin(a)*50);
+        scene.add(pl); lampLights.push(pl);
+    }
+    const plazaLight = new THREE.PointLight(0xff44ff, 0, 90, 1.8);
+    plazaLight.position.set(0, 20, 0); scene.add(plazaLight);
+
+    /* ---------------- road ring + lane markings ---------------- */
+    const road = new THREE.Mesh(new THREE.RingGeometry(104,126,96), M.road);
+    road.rotation.x = -Math.PI/2; road.position.y = 0.05; road.receiveShadow = true;
+    scene.add(road);
+    for(let i=0;i<72;i++){
+        const a=i/72*Math.PI*2;
+        const dash=new THREE.Mesh(new THREE.BoxGeometry(2.6,0.08,0.5), M.paint);
+        dash.position.set(Math.cos(a)*115, 0.1, Math.sin(a)*115);
+        dash.rotation.y = -a;
+        scene.add(dash);
+    }
+
+    /* ---------------- vehicles ---------------- */
+    const headlightMat = new THREE.MeshStandardMaterial({color:0x222222, emissive:0xfff4c0, emissiveIntensity:0});
+    const taillightMat = new THREE.MeshStandardMaterial({color:0x220000, emissive:0xff2020, emissiveIntensity:0});
+    const coneMat = new THREE.MeshBasicMaterial({color:0xffeebb, transparent:true, opacity:0, blending:THREE.AdditiveBlending, depthWrite:false});
+    const cars=[];
+    function makeCar(color){
+        const g=new THREE.Group();
+        const bodyMat=new THREE.MeshStandardMaterial({color, metalness:0.8, roughness:0.25});
+        const body=new THREE.Mesh(new THREE.BoxGeometry(2.6,1.3,5.4), bodyMat);
+        body.position.y=1.1; body.castShadow=true; g.add(body);
+        const cab=new THREE.Mesh(new THREE.BoxGeometry(2.2,1.1,2.6),
+            new THREE.MeshStandardMaterial({color:0x101418, metalness:0.9, roughness:0.1}));
+        cab.position.set(0,2.2,-0.3); cab.castShadow=true; g.add(cab);
+        const wGeo=new THREE.CylinderGeometry(0.65,0.65,0.5,12);
+        [[-1.3,1.7],[1.3,1.7],[-1.3,-1.7],[1.3,-1.7]].forEach(([x,z])=>{
+            const w=new THREE.Mesh(wGeo, M.dark);
+            w.rotation.z=Math.PI/2; w.position.set(x,0.65,z); g.add(w);
+        });
+        [[-0.8],[0.8]].forEach(([x])=>{
+            const h=new THREE.Mesh(new THREE.SphereGeometry(0.28,8,8), headlightMat);
+            h.position.set(x,1.1,2.75); g.add(h);
+            const t=new THREE.Mesh(new THREE.SphereGeometry(0.22,8,8), taillightMat);
+            t.position.set(x,1.2,-2.75); g.add(t);
+            const cone=new THREE.Mesh(new THREE.ConeGeometry(1.4,11,10,1,true), coneMat);
+            cone.rotation.x = Math.PI/2; cone.position.set(x,1.0,8.2); g.add(cone);
+        });
+        return g;
+    }
+    const carColors=[0xc23b22,0x2266c2,0xd0d0d0,0x2a2a2a,0xe0a030,0x3a7a4a,0x8844aa,0xcccccc,0x556677,0xaa3355];
+    for(let i=0;i<10;i++){
+        const dir = i%2? 1:-1;
+        const R = dir>0? 110:120;
+        const c = makeCar(carColors[i]);
+        scene.add(c);
+        cars.push({mesh:c, a:Math.random()*Math.PI*2, R, dir, speed:(14+Math.random()*8)/R * dir});
+    }
+
+    /* ---------------- people (instanced) ---------------- */
+    const dummy = new THREE.Object3D();
+    function makeCrowd(parent, count, rMin, rMax){
+        const bodyGeo=new THREE.CapsuleGeometry(0.32,0.8,3,8);
+        const headGeo=new THREE.SphereGeometry(0.26,8,8);
+        const mat=new THREE.MeshStandardMaterial({roughness:0.8});
+        const bodies=new THREE.InstancedMesh(bodyGeo,mat,count);
+        const heads=new THREE.InstancedMesh(headGeo,new THREE.MeshStandardMaterial({color:0xd9a878,roughness:0.7}),count);
+        bodies.castShadow=true;
+        const palette=[0xcc4444,0x4477cc,0x44aa66,0xccaa33,0x9955cc,0xdd7733,0x666666,0x33aaaa];
+        const pax=[];
+        for(let i=0;i<count;i++){
+            bodies.setColorAt(i, new THREE.Color(palette[i%palette.length]));
+            pax.push({r:rMin+Math.random()*(rMax-rMin), a:Math.random()*Math.PI*2,
+                w:(Math.random()<0.5?1:-1)*(0.02+Math.random()*0.04), ph:Math.random()*9});
+        }
+        parent.add(bodies,heads);
+        return {bodies,heads,pax};
+    }
+    const crowd0 = makeCrowd(scene, 45, 78, 100);
+    const crowd1 = makeCrowd(platform0, 35, 42, 63);
+    const crowd2 = makeCrowd(platform1, 18, 14, 31);
+    function updateCrowd(c,t){
+        c.pax.forEach((p,i)=>{
+            p.a += p.w*0.016;
+            const x=Math.cos(p.a)*p.r, z=Math.sin(p.a)*p.r;
+            const bob=Math.abs(Math.sin(t*7+p.ph))*0.12;
+            dummy.position.set(x, 0.85+bob, z);
+            dummy.rotation.set(0,-p.a,0);
+            dummy.updateMatrix(); c.bodies.setMatrixAt(i,dummy.matrix);
+            dummy.position.y = 1.85+bob; dummy.updateMatrix(); c.heads.setMatrixAt(i,dummy.matrix);
+        });
+        c.bodies.instanceMatrix.needsUpdate=true;
+        c.heads.instanceMatrix.needsUpdate=true;
+    }
+
+    /* ---------------- post-processing ---------------- */
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene,camera));
+    const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight), 0.3, 0.7, 0.85);
+    composer.addPass(bloom);
+    composer.addPass(new OutputPass());
+
+    /* ---------------- time & UI ---------------- */
+    const DAY = 90; // seconds per full day
+    let simT = 0, speed = 1, paused = false;
+    const clockEl=document.getElementById('clock'), phaseEl=document.getElementById('phase');
+    const btns={bPause:document.getElementById('bPause'),b1:document.getElementById('b1'),b4:document.getElementById('b4'),b12:document.getElementById('b12')};
+    btns.bPause.onclick=()=>{paused=!paused; btns.bPause.textContent=paused?'▶ Play':'⏸ Pause'; btns.bPause.classList.toggle('on',paused);};
+    [[btns.b1,1],[btns.b4,4],[btns.b12,12]].forEach(([b,s])=>b.onclick=()=>{
+        speed=s; [btns.b1,btns.b4,btns.b12].forEach(x=>x.classList.remove('on')); b.classList.add('on');});
+
+    function phaseName(h){
+        if(h<5||h>=21) return '🌙 Night — the neon is lit';
+        if(h<7) return '🌅 Dawn';
+        if(h<17) return '☀️ Day — gears in full motion';
+        if(h<19) return '🌇 Golden hour';
+        return '🌆 Dusk — shops lighting up';
+    }
+
+    /* ---------------- main loop ---------------- */
+    const clock3 = new THREE.Clock();
+    const fogColor = new THREE.Color();
+    function animate(){
+        requestAnimationFrame(animate);
+        const dt = Math.min(clock3.getDelta(), 0.05);
+        if(!paused) simT += dt*speed;
+        const t = simT;
+
+        // --- day/night ---
+        const dayT = (t/DAY)%1;
+        const ang = dayT*Math.PI*2;
+        const elev = Math.sin(ang);
+        const sunPos = new THREE.Vector3(Math.cos(ang)*400, elev*400, 120);
+        skyU.sunPosition.value.copy(sunPos);
+        sunLight.position.copy(sunPos);
+        sunLight.intensity = 2.6*Math.max(0, Math.min(1, elev*4))*Math.max(0,elev+0.1);
+        sunLight.color.setHSL(0.09+0.05*Math.min(1,Math.max(0,elev)), 0.6, 0.55+0.4*Math.min(1,Math.max(0,elev)));
+        const nf = 1 - THREE.MathUtils.smoothstep(elev, -0.08, 0.25); // night factor
+        moonLight.position.set(-sunPos.x, Math.abs(sunPos.y)+100, -sunPos.z);
+        moonLight.intensity = 0.35*nf;
+        hemi.intensity = 0.12 + 0.45*(1-nf);
+        starMat.opacity = nf*0.9;
+        fogColor.copy(dayFog).lerp(nightFog, nf);
+        scene.fog.color.copy(fogColor);
+        bloom.strength = 0.18 + nf*0.55;
+
+        // --- gear motion (ratios conserved at each mesh) ---
+        platform0.rotation.y += W0*speed*(paused?0:1)*dt* (paused?0:1); // (already scaled by dt via simT? keep explicit)
+        platform0.rotation.y = W0*t;
+        platform1.rotation.y = W1*t;
+        capGear.rotation.y = -W1*t*2.4;
+        planets.forEach(p=> p.rotation.y = -W0*t*70/22 + 0.12);
+        vGears.forEach(v=> v.g.rotation.z = v.w*t);
+        baseGear.rotation.y = 0.012*t;
+        decorGears.forEach((g,i)=> g.children[0].parent.rotation.z = (i%2?1:-1)*0.25*t);
+
+        // elevator (vertical motion) synced to pulley
+        const cabY = 8 + (1+Math.sin(t*0.35))*0.5*34;
+        cabin.position.y = cabY;
+        pulley.rotation.y = cabY*0.35;
+
+        // --- vehicles ---
+        cars.forEach(c=>{
+            c.a += c.speed*dt*(paused?0:1)*speed;
+            c.mesh.position.set(Math.cos(c.a)*c.R, 0.05, Math.sin(c.a)*c.R);
+            c.mesh.rotation.y = -c.a + (c.dir>0?0:Math.PI);
+        });
+
+        // --- people ---
+        if(!paused){ updateCrowd(crowd0,t); updateCrowd(crowd1,t); updateCrowd(crowd2,t); }
+
+        // --- night glow ---
+        nightWindows.forEach(w=> w.mat.emissiveIntensity = nf*w.base);
+        headlightMat.emissiveIntensity = nf*3;
+        taillightMat.emissiveIntensity = nf*2;
+        coneMat.opacity = nf*0.10;
+        bulbMat.emissiveIntensity = nf*2.5;
+        lampLights.forEach(l=> l.intensity = nf*45);
+        plazaLight.intensity = nf*30;
+        clubMat.emissiveIntensity = 0.15 + nf*(1.2+Math.sin(t*6)*0.9);
+        clubSign.material.opacity = 0.35+nf*0.65;
+        beamMat.opacity = nf*(0.10+0.06*Math.sin(t*3));
+        beam.rotation.y = t*1.2;
+        beaconMat.emissiveIntensity = 1+Math.max(0,Math.sin(t*4))*2;
+
+        // --- HUD ---
+        const hour = (6 + dayT*24)%24;
+        clockEl.textContent = `${String(Math.floor(hour)).padStart(2,'0')}:${String(Math.floor(hour%1*60)).padStart(2,'0')}`;
+        phaseEl.textContent = phaseName(hour);
+
+        controls.update();
+        composer.render();
+    }
+    animate();
+
+    addEventListener('resize',()=>{
+        camera.aspect = innerWidth/innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(innerWidth,innerHeight);
+        composer.setSize(innerWidth,innerHeight);
+    });
+</script>
+</body>
+</html>

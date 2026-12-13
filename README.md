@@ -133,6 +133,33 @@ the models are local; token counts are what matter.
 
 Backup: `docker compose exec postgres pg_dump -U litellm litellm > litellm-$(date +%F).sql`
 
+## Clients: opencode
+
+[`clients/opencode.json`](clients/opencode.json) connects opencode to LiteLLM and uses
+both endpoints, so they work in parallel on separate GPUs:
+
+| opencode role | Model | Why |
+|---|---|---|
+| `build`, `plan` (main agent) | `qwen4-q8` | edits and decisions need the best quality |
+| `explore`, `general` (subagents) | `qwen4-fast` | many read/search tool calls; runs on GPU 2 alongside the main agent |
+| `small_model` (titles, summaries) | `qwen4-fast` | cheap housekeeping |
+
+Setup on your workstation:
+```bash
+./scripts/create-litellm-key.sh opencode           # on the server; separate usage stats
+export QWEN4_API_KEY=sk-...                        # in your shell profile
+cp clients/opencode.json ~/.config/opencode/opencode.json   # or a project's root
+# then replace YOUR-TAILNET in baseURL with your tailnet name
+```
+
+`limit.context` is the per-request context: `CTX / PARALLEL` from `.env` (64K by
+default). Keep it in sync if you change those, or opencode won't compact in time.
+Check the live value with
+`docker compose exec q8-split curl -s localhost:8080/props | grep -o '"n_ctx":[0-9]*'`.
+
+Coding agents rely on tool calls. If opencode reports tool-call errors, add `--jinja`
+to `LLAMA_EXTRA_ARGS` (recent llama.cpp enables it by default).
+
 ## Switching profiles
 
 ```bash

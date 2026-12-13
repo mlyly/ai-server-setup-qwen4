@@ -1,0 +1,46 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  "provider": {
+    "qwen4": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Qwen4 (LiteLLM)",
+      "options": {
+        "baseURL": "https://llm.YOUR-TAILNET.ts.net:8443/v1",
+        "apiKey": "{env:QWEN4_API_KEY}"
+      },
+      "models": {
+        "qwen4-q8": {
+          "name": "Qwen4 35B-A3B Q8 (quality, GPU 0+1)",
+          "tool_call": true,
+          "reasoning": true,
+          "attachment": true,
+          "temperature": true,
+          "modalities": { "input": ["text", "image"], "output": ["text"] },
+          "cost": { "input": 0, "output": 0 },
+          "limit": { "context": 65536, "output": 16384 }
+        },
+        "qwen4-fast": {
+          "name": "Qwen4 35B-A3B Q4 (fast, GPU 2)",
+          "tool_call": true,
+          "reasoning": true,
+          "attachment": true,
+          "temperature": true,
+          "modalities": { "input": ["text", "image"], "output": ["text"] },
+          "cost": { "input": 0, "output": 0 },
+          "limit": { "context": 65536, "output": 16384 }
+        }
+      }
+    }
+  },
+
+  "model": "qwen4/qwen4-q8",
+  "small_model": "qwen4/qwen4-fast",
+
+  "agent": {
+    "build": { "model": "qwen4/qwen4-q8" },
+    "plan": { "model": "qwen4/qwen4-q8" },
+    "general": { "model": "qwen4/qwen4-fast" },
+    "explore": { "model": "qwen4/qwen4-fast" }
+  }
+}
