@@ -6,7 +6,7 @@
       "npm": "@ai-sdk/openai-compatible",
       "name": "Qwen4 (LiteLLM)",
       "options": {
-        "baseURL": "https://llm.YOUR-TAILNET.ts.net:8443/v1",
+        "baseURL": "https://llm-1.tailaffefd.ts.net:8443/v1",
         "apiKey": "{env:QWEN4_API_KEY}"
       },
       "models": {
